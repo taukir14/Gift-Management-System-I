@@ -1,0 +1,6 @@
+{
+  "name": "BAUST CSE National Fest — Gift & Prize Management",
+  "description": "Production Gift & Prize Management Module with QR verification, atomic inventory tracking, RBAC, and Django + Flutter source deliverables.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
