@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated staff user (Admin or Volunteer) for BAUST CSE National Fest.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "role": { "type": "string", "enum": ["ADMIN", "VOLUNTEER"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "full_name", "role", "createdAt"]
+    },
+    "GiftItem": {
+      "title": "GiftItem",
+      "description": "Tracked inventory item and variant (e.g., Event T-Shirt L, Judge Crest).",
+      "type": "object",
+      "properties": {
+        "item_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "variant": { "type": "string", "maxLength": 64 },
+        "total_quantity": { "type": "integer" },
+        "distributed_quantity": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["item_name", "total_quantity", "distributed_quantity", "updatedAt"]
+    },
+    "GiftKit": {
+      "title": "GiftKit",
+      "description": "Role-targeted gift bundle (Participant, Judge, or Guest).",
+      "type": "object",
+      "properties": {
+        "kit_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "target_role": { "type": "string", "enum": ["PARTICIPANT", "JUDGE", "GUEST"] }
+      },
+      "required": ["kit_name", "target_role"]
+    },
+    "KitItem": {
+      "title": "KitItem",
+      "description": "Pivot record linking a GiftKit to a GiftItem with quantity per kit.",
+      "type": "object",
+      "properties": {
+        "kit_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gift_item_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quantity_per_kit": { "type": "integer" }
+      },
+      "required": ["kit_id", "gift_item_id", "quantity_per_kit"]
+    },
+    "Recipient": {
+      "title": "Recipient",
+      "description": "Fest participant, judge, teacher/guest, or volunteer eligible for kits and prizes.",
+      "type": "object",
+      "properties": {
+        "qr_code_hash": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "role": { "type": "string", "enum": ["PARTICIPANT", "JUDGE", "GUEST", "VOLUNTEER"] },
+        "segment_name": { "type": "string", "maxLength": 120 },
+        "team_name": { "type": "string", "maxLength": 150 },
+        "tshirt_size": { "type": "string", "enum": ["S", "M", "L", "XL", "XXL", "NONE"] },
+        "phone": { "type": "string", "minLength": 4, "maxLength": 32 }
+      },
+      "required": ["qr_code_hash", "full_name", "role", "tshirt_size", "phone"]
+    },
+    "GiftDistribution": {
+      "title": "GiftDistribution",
+      "description": "Audit log and duplicate-prevention record keyed by recipientId_giftItemId.",
+      "type": "object",
+      "properties": {
+        "recipient_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipient_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "gift_item_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gift_item_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "gift_item_variant": { "type": "string", "maxLength": 64 },
+        "distributed_by_uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "distributed_by_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "status": { "type": "string", "enum": ["DELIVERED", "PENDING"] },
+        "distributed_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "recipient_id",
+        "recipient_name",
+        "gift_item_id",
+        "gift_item_name",
+        "distributed_by_uid",
+        "distributed_by_name",
+        "status",
+        "distributed_at"
+      ]
+    },
+    "Prize": {
+      "title": "Prize",
+      "description": "Contest segment prize and award handover tracking record.",
+      "type": "object",
+      "properties": {
+        "segment_name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "prize_money": { "type": "number" },
+        "crest_included": { "type": "boolean" },
+        "winner_team_or_name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "received_by_recipient_id": { "type": "string", "maxLength": 128 },
+        "received_by_name": { "type": "string", "maxLength": 150 },
+        "payment_method": { "type": "string", "enum": ["CASH", "BANK_TRANSFER", "BKASH", "CHEQUE"] },
+        "transaction_or_receipt_no": { "type": "string", "maxLength": 120 },
+        "is_handed_over": { "type": "boolean" },
+        "handed_over_by_uid": { "type": "string", "maxLength": 128 },
+        "handed_over_by_name": { "type": "string", "maxLength": 150 },
+        "handed_over_at": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "segment_name",
+        "position",
+        "prize_money",
+        "crest_included",
+        "winner_team_or_name",
+        "payment_method",
+        "is_handed_over"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated Admin and Volunteer user profiles and roles."
+    },
+    "/gift_items/{itemId}": {
+      "schema": { "$ref": "#/entities/GiftItem" },
+      "description": "Gift inventory items and stock quantities."
+    },
+    "/gift_kits/{kitId}": {
+      "schema": { "$ref": "#/entities/GiftKit" },
+      "description": "Role-based gift kits."
+    },
+    "/kit_items/{kitItemId}": {
+      "schema": { "$ref": "#/entities/KitItem" },
+      "description": "Pivot records assigning gift items to kits."
+    },
+    "/recipients/{recipientId}": {
+      "schema": { "$ref": "#/entities/Recipient" },
+      "description": "Registered fest participants, teachers/guests, and judges."
+    },
+    "/gift_distributions/{distId}": {
+      "schema": { "$ref": "#/entities/GiftDistribution" },
+      "description": "Audit log of delivered and pending gift items keyed by recipientId_giftItemId."
+    },
+    "/prizes/{prizeId}": {
+      "schema": { "$ref": "#/entities/Prize" },
+      "description": "Segment prizes and handover payout records."
+    }
+  }
+}

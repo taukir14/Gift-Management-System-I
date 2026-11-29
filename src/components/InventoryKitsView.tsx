@@ -1,23 +1,50 @@
-import { useState } from 'react';
-import { Plus, Trash2, UserPlus } from 'lucide-react';
-import { ApiError, festApi } from '../lib/api';
-import type { GiftItem, GiftKit, Recipient } from '../types/fest';
+import { useEffect, useState } from 'react';
+import { Plus, Shield, Trash2, UserPlus } from 'lucide-react';
+import {
+  addKitItem,
+  createGiftItem,
+  createRecipient,
+  deleteGiftItem,
+  removeKitItem,
+  updateGiftItemStock,
+  updateStaffRole,
+} from '../lib/firestoreService';
+import type {
+  AuthUser,
+  GiftDistribution,
+  GiftItem,
+  GiftKit,
+  KitItem,
+  Recipient,
+  UserRole,
+} from '../types/fest';
 
 interface InventoryKitsViewProps {
   items: GiftItem[];
   kits: GiftKit[];
+  kitItems: KitItem[];
   recipients: Recipient[];
-  onRefresh: () => void;
+  distributions: GiftDistribution[];
+  staffUsers: AuthUser[];
+  currentUser: AuthUser;
 }
 
 export function InventoryKitsView({
   items,
   kits,
+  kitItems,
   recipients,
-  onRefresh,
+  distributions,
+  staffUsers,
+  currentUser,
 }: InventoryKitsViewProps) {
-  const [activeSubTab, setActiveSubTab] = useState<'inventory' | 'kits' | 'recipients'>('inventory');
-  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [activeSubTab, setActiveSubTab] = useState<
+    'inventory' | 'kits' | 'recipients' | 'staff'
+  >('inventory');
+  const [feedback, setFeedback] = useState<{
+    type: 'ok' | 'err';
+    msg: string;
+  } | null>(null);
 
   // Add Item Form
   const [itemName, setItemName] = useState('');
@@ -25,13 +52,27 @@ export function InventoryKitsView({
   const [totalQty, setTotalQty] = useState('50');
 
   // Restock Inline State
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [editQty, setEditQty] = useState('');
 
-  // Add KitItem Form
-  const [selectedKitId, setSelectedKitId] = useState<number>(kits[0]?.id ?? 1);
-  const [selectedGiftItemId, setSelectedGiftItemId] = useState<number>(items[0]?.id ?? 1);
+  // Add KitItem Form (supports dropdown + custom textfield combo)
+  const [selectedKitId, setSelectedKitId] = useState<string>(kits[0]?.id ?? '');
+  const [selectedGiftItemId, setSelectedGiftItemId] = useState<string>(
+    items[0]?.id ?? '',
+  );
+  const [customGiftItemText, setCustomGiftItemText] = useState<string>(
+    items[0]
+      ? `${items[0].item_name}${items[0].variant ? ` (${items[0].variant})` : ''}`
+      : '',
+  );
+  const [customGiftQtyStock, setCustomGiftQtyStock] = useState<string>('50');
   const [qtyPerKit, setQtyPerKit] = useState('1');
+
+  useEffect(() => {
+    if (!selectedKitId && kits[0]?.id) {
+      setSelectedKitId(kits[0].id);
+    }
+  }, [kits, selectedKitId]);
 
   // Add Recipient Form
   const [recName, setRecName] = useState('');
@@ -45,7 +86,7 @@ export function InventoryKitsView({
     e.preventDefault();
     setFeedback(null);
     try {
-      await festApi.createItem({
+      await createGiftItem({
         item_name: itemName,
         variant: variant.trim() || null,
         total_quantity: Number(totalQty),
@@ -53,41 +94,42 @@ export function InventoryKitsView({
       setItemName('');
       setVariant('');
       setTotalQty('50');
-      setFeedback({ type: 'ok', msg: 'Gift item added to inventory.' });
-      onRefresh();
+      setFeedback({ type: 'ok', msg: 'Gift item added to Firestore inventory.' });
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof ApiError ? err.message : 'Failed to create item.',
+        msg: err instanceof Error ? err.message : 'Failed to create item.',
       });
     }
   };
 
-  const handleSaveStock = async (id: number) => {
+  const handleSaveStock = async (item: GiftItem) => {
     setFeedback(null);
     try {
-      await festApi.updateItemStock(id, Number(editQty));
+      await updateGiftItemStock(
+        item.id,
+        Number(editQty),
+        item.distributed_quantity,
+      );
       setEditingId(null);
-      setFeedback({ type: 'ok', msg: 'Stock quantity updated.' });
-      onRefresh();
+      setFeedback({ type: 'ok', msg: 'Stock quantity synced to Firestore.' });
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof ApiError ? err.message : 'Failed to update stock.',
+        msg: err instanceof Error ? err.message : 'Failed to update stock.',
       });
     }
   };
 
-  const handleDeleteItem = async (id: number) => {
+  const handleDeleteItem = async (id: string) => {
     setFeedback(null);
     try {
-      await festApi.deleteItem(id);
+      await deleteGiftItem(id, distributions);
       setFeedback({ type: 'ok', msg: 'Gift item removed.' });
-      onRefresh();
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof ApiError ? err.message : 'Unable to delete item.',
+        msg: err instanceof Error ? err.message : 'Unable to delete item.',
       });
     }
   };
@@ -95,32 +137,66 @@ export function InventoryKitsView({
   const handleAddKitItem = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+    if (!selectedKitId) {
+      setFeedback({ type: 'err', msg: 'Select a target Gift Kit first.' });
+      return;
+    }
     try {
-      await festApi.addKitItem({
-        kit: selectedKitId,
-        gift_item: selectedGiftItemId,
+      let targetGiftItemId = selectedGiftItemId || null;
+      const typed = customGiftItemText.trim();
+
+      if (!targetGiftItemId) {
+        if (!typed) {
+          setFeedback({
+            type: 'err',
+            msg: 'Enter a gift item name or select an existing item from the dropdown.',
+          });
+          return;
+        }
+        const existingMatch = items.find((g) => {
+          const label =
+            `${g.item_name}${g.variant ? ` (${g.variant})` : ''}`.toLowerCase();
+          return (
+            label === typed.toLowerCase() ||
+            g.item_name.toLowerCase() === typed.toLowerCase()
+          );
+        });
+
+        if (existingMatch) {
+          targetGiftItemId = existingMatch.id;
+        } else {
+          targetGiftItemId = await createGiftItem({
+            item_name: typed,
+            variant: null,
+            total_quantity: Math.max(1, Number(customGiftQtyStock) || 50),
+          });
+        }
+      }
+
+      await addKitItem({
+        kit_id: selectedKitId,
+        gift_item_id: targetGiftItemId,
         quantity_per_kit: Number(qtyPerKit) || 1,
+        existingKitItems: kitItems,
       });
       setFeedback({ type: 'ok', msg: 'Item attached to Gift Kit.' });
-      onRefresh();
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof ApiError ? err.message : 'Failed to attach item.',
+        msg: err instanceof Error ? err.message : 'Failed to attach item.',
       });
     }
   };
 
-  const handleRemoveKitItem = async (kitItemId: number) => {
+  const handleRemoveKitItem = async (kitItemId: string) => {
     setFeedback(null);
     try {
-      await festApi.removeKitItem(kitItemId);
+      await removeKitItem(kitItemId);
       setFeedback({ type: 'ok', msg: 'Removed item from kit.' });
-      onRefresh();
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof ApiError ? err.message : 'Failed to remove kit item.',
+        msg: err instanceof Error ? err.message : 'Failed to remove kit item.',
       });
     }
   };
@@ -129,7 +205,7 @@ export function InventoryKitsView({
     e.preventDefault();
     setFeedback(null);
     try {
-      const created = await festApi.createRecipient({
+      const created = await createRecipient({
         full_name: recName,
         role: recRole,
         segment_name: recSegment.trim() || null,
@@ -141,13 +217,29 @@ export function InventoryKitsView({
       setRecTeam('');
       setFeedback({
         type: 'ok',
-        msg: `Registered ${created.full_name} with QR Hash ${created.qr_code_hash}`,
+        msg: `Registered ${recName.trim()} with QR Hash ${created.qr_code_hash}`,
       });
-      onRefresh();
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof ApiError ? err.message : 'Failed to register recipient.',
+        msg:
+          err instanceof Error ? err.message : 'Failed to register recipient.',
+      });
+    }
+  };
+
+  const handleRoleChange = async (targetUser: AuthUser, nextRole: UserRole) => {
+    setFeedback(null);
+    try {
+      await updateStaffRole(targetUser.uid, nextRole);
+      setFeedback({
+        type: 'ok',
+        msg: `Updated ${targetUser.full_name} to ${nextRole}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Failed to update role.',
       });
     }
   };
@@ -160,16 +252,17 @@ export function InventoryKitsView({
             Inventory, Kits &amp; Recipients
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Manage GiftItem stock levels, role-assigned GiftKits, and QR-enabled recipient registrations.
+            Manage Firestore stock levels, role-assigned GiftKits, QR-enabled recipients, and staff access roles.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 border border-slate-200 bg-slate-100 p-1">
+        <div className="flex flex-wrap items-center gap-1 border border-slate-200 bg-slate-100 p-1">
           {(
             [
               ['inventory', 'Gift Inventory'],
               ['kits', 'Gift Kits'],
               ['recipients', 'Recipients'],
+              ['staff', 'Staff Roles'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -308,7 +401,7 @@ export function InventoryKitsView({
                           <>
                             <button
                               type="button"
-                              onClick={() => handleSaveStock(item.id)}
+                              onClick={() => handleSaveStock(item)}
                               className="bg-teal-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-teal-800"
                             >
                               Save
@@ -357,15 +450,15 @@ export function InventoryKitsView({
         <div className="space-y-6">
           <form
             onSubmit={handleAddKitItem}
-            className="grid grid-cols-1 gap-3 border border-slate-200 bg-white p-5 sm:grid-cols-4 sm:items-end"
+            className="grid grid-cols-1 gap-3 border border-slate-200 bg-white p-5 sm:grid-cols-12 sm:items-end"
           >
-            <div>
+            <div className="sm:col-span-3">
               <label className="block text-xs font-medium text-slate-600">
                 Target Gift Kit
               </label>
               <select
                 value={selectedKitId}
-                onChange={(e) => setSelectedKitId(Number(e.target.value))}
+                onChange={(e) => setSelectedKitId(e.target.value)}
                 className="mt-1 w-full border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
               >
                 {kits.map((k) => (
@@ -375,23 +468,63 @@ export function InventoryKitsView({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="sm:col-span-5">
               <label className="block text-xs font-medium text-slate-600">
-                Gift Item
+                Gift Item (Type any new item or pick from dropdown)
               </label>
-              <select
-                value={selectedGiftItemId}
-                onChange={(e) => setSelectedGiftItemId(Number(e.target.value))}
-                className="mt-1 w-full border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
-              >
-                {items.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.item_name} {g.variant ? `(${g.variant})` : ''}
-                  </option>
-                ))}
-              </select>
+              <div className="mt-1 flex gap-1.5">
+                <input
+                  type="text"
+                  value={customGiftItemText}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomGiftItemText(val);
+                    const match = items.find((g) => {
+                      const label = `${g.item_name}${g.variant ? ` (${g.variant})` : ''}`;
+                      return label.toLowerCase() === val.trim().toLowerCase();
+                    });
+                    setSelectedGiftItemId(match ? match.id : '');
+                  }}
+                  placeholder="Type any gift item name..."
+                  className="min-w-0 flex-1 border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+                />
+                <select
+                  aria-label="Choose existing gift item"
+                  value={selectedGiftItemId}
+                  onChange={(e) => {
+                    const idStr = e.target.value;
+                    setSelectedGiftItemId(idStr);
+                    const found = items.find((g) => g.id === idStr);
+                    if (found) {
+                      setCustomGiftItemText(
+                        `${found.item_name}${found.variant ? ` (${found.variant})` : ''}`,
+                      );
+                    }
+                  }}
+                  className="w-40 shrink-0 border border-slate-300 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-teal-700 focus:outline-none"
+                >
+                  <option value="">+ New Item</option>
+                  {items.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.item_name} {g.variant ? `(${g.variant})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {!selectedGiftItemId && customGiftItemText.trim() !== '' && (
+                <div className="mt-1.5 flex items-center gap-2 text-xs text-teal-800">
+                  <span>New item initial stock:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={customGiftQtyStock}
+                    onChange={(e) => setCustomGiftQtyStock(e.target.value)}
+                    className="w-20 border border-teal-300 bg-teal-50 px-2 py-0.5 font-mono text-xs text-slate-900 focus:border-teal-700 focus:outline-none"
+                  />
+                </div>
+              )}
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-600">
                 Qty / Kit
               </label>
@@ -405,7 +538,7 @@ export function InventoryKitsView({
             </div>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-2 bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
+              className="sm:col-span-2 inline-flex items-center justify-center gap-2 bg-teal-700 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-800 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
               Attach to Kit
@@ -429,7 +562,8 @@ export function InventoryKitsView({
                     >
                       <span className="text-slate-800">
                         {ki.quantity_per_kit}x{' '}
-                        {ki.gift_item_detail?.item_name ?? `Item #${ki.gift_item}`}
+                        {ki.gift_item_detail?.item_name ??
+                          `Item ${ki.gift_item_id}`}
                         {ki.gift_item_detail?.variant
                           ? ` (${ki.gift_item_detail.variant})`
                           : ''}
@@ -470,7 +604,9 @@ export function InventoryKitsView({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600">Role</label>
+              <label className="block text-xs font-medium text-slate-600">
+                Role
+              </label>
               <select
                 value={recRole}
                 onChange={(e) => setRecRole(e.target.value as Recipient['role'])}
@@ -503,7 +639,7 @@ export function InventoryKitsView({
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-600">
-                Segment / Team
+                Segment / Dept
               </label>
               <input
                 type="text"
@@ -514,7 +650,9 @@ export function InventoryKitsView({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600">Phone</label>
+              <label className="block text-xs font-medium text-slate-600">
+                Phone
+              </label>
               <input
                 type="text"
                 required
@@ -577,6 +715,74 @@ export function InventoryKitsView({
                     </td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {activeSubTab === 'staff' && (
+        <div className="space-y-4">
+          <div className="border border-slate-200 bg-white p-5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <Shield className="h-4 w-4 text-teal-700" />
+              Firebase Staff Accounts &amp; Role Assignment
+            </div>
+            <p className="mt-1 text-xs text-slate-600">
+              New Google sign-ins default to Volunteer access. Admins can promote or demote staff accounts in real time.
+            </p>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 bg-white">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                  <th className="px-5 py-3">Staff Name</th>
+                  <th className="px-5 py-3">Email</th>
+                  <th className="px-5 py-3">Role</th>
+                  <th className="px-5 py-3 text-right">Access Control</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {staffUsers.map((u) => {
+                  const isSelf = u.uid === currentUser.uid;
+                  return (
+                    <tr key={u.uid} className="h-12 hover:bg-slate-50/70">
+                      <td className="px-5 py-2.5 font-medium text-slate-900">
+                        {u.full_name}
+                        {isSelf ? ' (You)' : ''}
+                      </td>
+                      <td className="px-5 py-2.5 font-mono text-xs text-slate-600">
+                        {u.email}
+                      </td>
+                      <td className="px-5 py-2.5 font-mono text-xs font-semibold text-slate-800">
+                        {u.role}
+                      </td>
+                      <td className="px-5 py-2.5 text-right">
+                        {isSelf ? (
+                          <span className="text-xs text-slate-400">
+                            Active Session
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleRoleChange(
+                                u,
+                                u.role === 'ADMIN' ? 'VOLUNTEER' : 'ADMIN',
+                              )
+                            }
+                            className="border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                          >
+                            {u.role === 'ADMIN'
+                              ? 'Set as Volunteer'
+                              : 'Promote to Admin'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

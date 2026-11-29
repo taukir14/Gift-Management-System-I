@@ -1,0 +1,290 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == '0802510405101047@baust.edu.bd';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN'
+      );
+    }
+
+    function isVolunteer() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'VOLUNTEER';
+    }
+
+    function isStaff() {
+      return isAdmin() || isVolunteer();
+    }
+
+    // 3. Validation Blueprints
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'full_name', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'full_name', 'role', 'createdAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 150 &&
+        data.role in ['ADMIN', 'VOLUNTEER'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGiftItem(data) {
+      return data.keys().hasAll(['item_name', 'total_quantity', 'distributed_quantity', 'updatedAt']) &&
+        data.keys().hasOnly(['item_name', 'variant', 'total_quantity', 'distributed_quantity', 'updatedAt']) &&
+        data.item_name is string && data.item_name.size() >= 1 && data.item_name.size() <= 150 &&
+        (!('variant' in data) || data.variant == null || (data.variant is string && data.variant.size() <= 64)) &&
+        data.total_quantity is int && data.total_quantity >= 0 && data.total_quantity <= 1000000 &&
+        data.distributed_quantity is int && data.distributed_quantity >= 0 && data.distributed_quantity <= data.total_quantity &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGiftKit(data) {
+      return data.keys().hasAll(['kit_name', 'target_role']) &&
+        data.keys().hasOnly(['kit_name', 'target_role']) &&
+        data.kit_name is string && data.kit_name.size() >= 1 && data.kit_name.size() <= 150 &&
+        data.target_role in ['PARTICIPANT', 'JUDGE', 'GUEST'];
+    }
+
+    function isValidKitItem(data) {
+      return data.keys().hasAll(['kit_id', 'gift_item_id', 'quantity_per_kit']) &&
+        data.keys().hasOnly(['kit_id', 'gift_item_id', 'quantity_per_kit']) &&
+        isValidId(data.kit_id) &&
+        isValidId(data.gift_item_id) &&
+        data.quantity_per_kit is int && data.quantity_per_kit >= 1 && data.quantity_per_kit <= 100;
+    }
+
+    function isValidRecipient(data) {
+      return data.keys().hasAll(['qr_code_hash', 'full_name', 'role', 'tshirt_size', 'phone']) &&
+        data.keys().hasOnly(['qr_code_hash', 'full_name', 'role', 'segment_name', 'team_name', 'tshirt_size', 'phone']) &&
+        data.qr_code_hash is string && data.qr_code_hash.size() >= 4 && data.qr_code_hash.size() <= 128 &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 150 &&
+        data.role in ['PARTICIPANT', 'JUDGE', 'GUEST', 'VOLUNTEER'] &&
+        (!('segment_name' in data) || data.segment_name == null || (data.segment_name is string && data.segment_name.size() <= 120)) &&
+        (!('team_name' in data) || data.team_name == null || (data.team_name is string && data.team_name.size() <= 150)) &&
+        data.tshirt_size in ['S', 'M', 'L', 'XL', 'XXL', 'NONE'] &&
+        data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 32;
+    }
+
+    function isValidGiftDistribution(data) {
+      return data.keys().hasAll([
+          'recipient_id',
+          'recipient_name',
+          'gift_item_id',
+          'gift_item_name',
+          'distributed_by_uid',
+          'distributed_by_name',
+          'status',
+          'distributed_at'
+        ]) &&
+        data.keys().hasOnly([
+          'recipient_id',
+          'recipient_name',
+          'gift_item_id',
+          'gift_item_name',
+          'gift_item_variant',
+          'distributed_by_uid',
+          'distributed_by_name',
+          'status',
+          'distributed_at'
+        ]) &&
+        isValidId(data.recipient_id) &&
+        data.recipient_name is string && data.recipient_name.size() >= 1 && data.recipient_name.size() <= 150 &&
+        isValidId(data.gift_item_id) &&
+        data.gift_item_name is string && data.gift_item_name.size() >= 1 && data.gift_item_name.size() <= 150 &&
+        (!('gift_item_variant' in data) || data.gift_item_variant == null || (data.gift_item_variant is string && data.gift_item_variant.size() <= 64)) &&
+        data.distributed_by_uid is string && data.distributed_by_uid == request.auth.uid &&
+        data.distributed_by_name is string && data.distributed_by_name.size() >= 1 && data.distributed_by_name.size() <= 150 &&
+        data.status in ['DELIVERED', 'PENDING'] &&
+        data.distributed_at is timestamp;
+    }
+
+    function isValidPrize(data) {
+      return data.keys().hasAll([
+          'segment_name',
+          'position',
+          'prize_money',
+          'crest_included',
+          'winner_team_or_name',
+          'payment_method',
+          'is_handed_over'
+        ]) &&
+        data.keys().hasOnly([
+          'segment_name',
+          'position',
+          'prize_money',
+          'crest_included',
+          'winner_team_or_name',
+          'received_by_recipient_id',
+          'received_by_name',
+          'payment_method',
+          'transaction_or_receipt_no',
+          'is_handed_over',
+          'handed_over_by_uid',
+          'handed_over_by_name',
+          'handed_over_at'
+        ]) &&
+        data.segment_name is string && data.segment_name.size() >= 1 && data.segment_name.size() <= 150 &&
+        data.position is string && data.position.size() >= 1 && data.position.size() <= 80 &&
+        data.prize_money is number && data.prize_money >= 0 &&
+        data.crest_included is bool &&
+        data.winner_team_or_name is string && data.winner_team_or_name.size() >= 1 && data.winner_team_or_name.size() <= 180 &&
+        (!('received_by_recipient_id' in data) || data.received_by_recipient_id == null || isValidId(data.received_by_recipient_id)) &&
+        (!('received_by_name' in data) || data.received_by_name == null || (data.received_by_name is string && data.received_by_name.size() <= 150)) &&
+        data.payment_method in ['CASH', 'BANK_TRANSFER', 'BKASH', 'CHEQUE'] &&
+        (!('transaction_or_receipt_no' in data) || data.transaction_or_receipt_no == null || (data.transaction_or_receipt_no is string && data.transaction_or_receipt_no.size() <= 120)) &&
+        data.is_handed_over is bool &&
+        (!('handed_over_by_uid' in data) || data.handed_over_by_uid == null || (data.handed_over_by_uid is string && data.handed_over_by_uid.size() <= 128)) &&
+        (!('handed_over_by_name' in data) || data.handed_over_by_name == null || (data.handed_over_by_name is string && data.handed_over_by_name.size() <= 150)) &&
+        (!('handed_over_at' in data) || data.handed_over_at == null || data.handed_over_at is timestamp);
+    }
+
+    // 4. Collection Rules
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isSignedIn() && isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().role == 'VOLUNTEER')
+        );
+      allow update: if isValidId(userId) && isSignedIn() && isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'full_name', 'email'])) ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'email']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /gift_items/{itemId} {
+      allow get: if isValidId(itemId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(itemId) && isAdmin() && isValidGiftItem(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(itemId) && isStaff() && isValidGiftItem(incoming()) && incoming().updatedAt == request.time && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['item_name', 'variant', 'total_quantity', 'distributed_quantity', 'updatedAt'])) ||
+        (isVolunteer() &&
+          incoming().item_name == existing().item_name &&
+          incoming().total_quantity == existing().total_quantity &&
+          incoming().distributed_quantity > existing().distributed_quantity &&
+          incoming().distributed_quantity <= existing().total_quantity &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['distributed_quantity', 'updatedAt']))
+      );
+      allow delete: if isValidId(itemId) && isAdmin();
+    }
+
+    match /gift_kits/{kitId} {
+      allow get: if isValidId(kitId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(kitId) && isAdmin() && isValidGiftKit(incoming());
+      allow update: if isValidId(kitId) && isAdmin() && isValidGiftKit(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['kit_name', 'target_role']);
+      allow delete: if isValidId(kitId) && isAdmin();
+    }
+
+    match /kit_items/{kitItemId} {
+      allow get: if isValidId(kitItemId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(kitItemId) && isAdmin() && isValidKitItem(incoming()) &&
+        exists(/databases/$(database)/documents/gift_kits/$(incoming().kit_id)) &&
+        exists(/databases/$(database)/documents/gift_items/$(incoming().gift_item_id));
+      allow update: if isValidId(kitItemId) && isAdmin() && isValidKitItem(incoming()) &&
+        incoming().kit_id == existing().kit_id &&
+        incoming().gift_item_id == existing().gift_item_id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['quantity_per_kit']);
+      allow delete: if isValidId(kitItemId) && isAdmin();
+    }
+
+    match /recipients/{recipientId} {
+      allow get: if isValidId(recipientId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(recipientId) && isAdmin() && isValidRecipient(incoming());
+      allow update: if isValidId(recipientId) && isAdmin() && isValidRecipient(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['qr_code_hash', 'full_name', 'role', 'segment_name', 'team_name', 'tshirt_size', 'phone']);
+      allow delete: if isValidId(recipientId) && isAdmin();
+    }
+
+    match /gift_distributions/{distId} {
+      allow get: if isValidId(distId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(distId) && isStaff() && isValidGiftDistribution(incoming()) &&
+        incoming().distributed_at == request.time &&
+        exists(/databases/$(database)/documents/recipients/$(incoming().recipient_id)) &&
+        exists(/databases/$(database)/documents/gift_items/$(incoming().gift_item_id));
+      allow update: if isValidId(distId) && isStaff() && isValidGiftDistribution(incoming()) &&
+        incoming().distributed_at == request.time &&
+        incoming().recipient_id == existing().recipient_id &&
+        incoming().gift_item_id == existing().gift_item_id &&
+        (
+          isAdmin() ||
+          (existing().status == 'PENDING' &&
+            incoming().status == 'DELIVERED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'distributed_by_uid', 'distributed_by_name', 'distributed_at']))
+        );
+      allow delete: if isValidId(distId) && isAdmin();
+    }
+
+    match /prizes/{prizeId} {
+      allow get: if isValidId(prizeId) && isStaff();
+      allow list: if isStaff();
+      allow create: if isValidId(prizeId) && isAdmin() && isValidPrize(incoming()) && (
+        incoming().is_handed_over == false ||
+        (incoming().is_handed_over == true &&
+          incoming().handed_over_by_uid == request.auth.uid &&
+          incoming().handed_over_at == request.time)
+      );
+      allow update: if isValidId(prizeId) && isAdmin() && isValidPrize(incoming()) &&
+        existing().is_handed_over == false &&
+        incoming().is_handed_over == true &&
+        incoming().handed_over_by_uid == request.auth.uid &&
+        incoming().handed_over_at == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'received_by_recipient_id',
+          'received_by_name',
+          'payment_method',
+          'transaction_or_receipt_no',
+          'is_handed_over',
+          'handed_over_by_uid',
+          'handed_over_by_name',
+          'handed_over_at'
+        ]);
+      allow delete: if isValidId(prizeId) && isAdmin() && existing().is_handed_over == false;
+    }
+  }
+}

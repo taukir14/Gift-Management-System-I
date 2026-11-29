@@ -1,16 +1,28 @@
 import { useState } from 'react';
 import { CheckCircle2, Clock, Search } from 'lucide-react';
-import { ApiError, festApi } from '../lib/api';
-import type { GiftDistribution } from '../types/fest';
+import { submitHandoverAtomic } from '../lib/firestoreService';
+import type {
+  AuthUser,
+  GiftDistribution,
+  GiftKit,
+  KitItem,
+  Recipient,
+} from '../types/fest';
 
 interface DistributionLogViewProps {
   distributions: GiftDistribution[];
-  onRefresh: () => void;
+  recipients: Recipient[];
+  kits: GiftKit[];
+  kitItems: KitItem[];
+  currentUser: AuthUser;
 }
 
 export function DistributionLogView({
   distributions,
-  onRefresh,
+  recipients,
+  kits,
+  kitItems,
+  currentUser,
 }: DistributionLogViewProps) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'DELIVERED' | 'PENDING'>('ALL');
   const [search, setSearch] = useState('');
@@ -23,7 +35,7 @@ export function DistributionLogView({
       return (
         d.recipient_name.toLowerCase().includes(q) ||
         d.gift_item_name.toLowerCase().includes(q) ||
-        (d.distributed_by_username ?? '').toLowerCase().includes(q)
+        (d.distributed_by_name ?? '').toLowerCase().includes(q)
       );
     }
     return true;
@@ -31,21 +43,35 @@ export function DistributionLogView({
 
   const completePending = async (d: GiftDistribution) => {
     setActionMsg(null);
+    const recipient = recipients.find((r) => r.id === d.recipient_id);
+    if (!recipient) {
+      setActionMsg({
+        type: 'err',
+        text: `Recipient record for ${d.recipient_name} could not be resolved.`,
+      });
+      return;
+    }
+
     try {
-      await festApi.submitHandover({
-        recipient_id: d.recipient,
-        delivered_item_ids: [d.gift_item],
+      await submitHandoverAtomic({
+        recipient,
+        delivered_item_ids: [d.gift_item_id],
         pending_item_ids: [],
+        kitItems,
+        kits,
+        currentUser,
       });
       setActionMsg({
         type: 'ok',
         text: `Completed pending delivery of ${d.gift_item_name} for ${d.recipient_name}.`,
       });
-      onRefresh();
     } catch (err) {
       setActionMsg({
         type: 'err',
-        text: err instanceof ApiError ? err.message : 'Unable to complete pending item.',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Unable to complete pending item.',
       });
     }
   };
@@ -58,7 +84,7 @@ export function DistributionLogView({
             Distribution Audit Log
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Immutable handover records enforcing unique delivered constraints and pending item resolution.
+            Real-time Firestore handover records enforcing unique delivered constraints and pending item resolution.
           </p>
         </div>
 
@@ -111,7 +137,7 @@ export function DistributionLogView({
               <th className="px-5 py-3">Timestamp</th>
               <th className="px-5 py-3">Recipient</th>
               <th className="px-5 py-3">Gift Item</th>
-              <th className="px-5 py-3">Volunteer</th>
+              <th className="px-5 py-3">Staff Member</th>
               <th className="px-5 py-3">Status</th>
               <th className="px-5 py-3 text-right">Resolution</th>
             </tr>
@@ -136,8 +162,8 @@ export function DistributionLogView({
                     {d.gift_item_name}
                     {d.gift_item_variant ? ` (${d.gift_item_variant})` : ''}
                   </td>
-                  <td className="px-5 py-2.5 font-mono text-xs text-slate-600">
-                    {d.distributed_by_username ?? 'system'}
+                  <td className="px-5 py-2.5 text-xs text-slate-600">
+                    {d.distributed_by_name ?? 'System'}
                   </td>
                   <td className="px-5 py-2.5 text-xs">
                     {d.status === 'DELIVERED' ? (

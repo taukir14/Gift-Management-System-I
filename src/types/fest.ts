@@ -6,14 +6,14 @@ export type DistributionStatus = 'DELIVERED' | 'PENDING';
 export type PaymentMethod = 'CASH' | 'BANK_TRANSFER' | 'BKASH' | 'CHEQUE';
 
 export interface AuthUser {
-  id: number;
-  username: string;
+  uid: string;
+  email: string;
   full_name: string;
   role: UserRole;
 }
 
 export interface Recipient {
-  id: number;
+  id: string;
   qr_code_hash: string;
   full_name: string;
   role: RecipientRole;
@@ -24,7 +24,7 @@ export interface Recipient {
 }
 
 export interface GiftItem {
-  id: number;
+  id: string;
   item_name: string;
   variant: string | null;
   total_quantity: number;
@@ -34,35 +34,35 @@ export interface GiftItem {
 }
 
 export interface KitItem {
-  id: number;
-  kit: number;
-  gift_item: number;
+  id: string;
+  kit_id: string;
+  gift_item_id: string;
   quantity_per_kit: number;
   gift_item_detail?: GiftItem;
 }
 
 export interface GiftKit {
-  id: number;
+  id: string;
   kit_name: string;
   target_role: 'PARTICIPANT' | 'JUDGE' | 'GUEST';
   items: KitItem[];
 }
 
 export interface GiftDistribution {
-  id: number;
-  recipient: number;
+  id: string;
+  recipient_id: string;
   recipient_name: string;
-  gift_item: number;
+  gift_item_id: string;
   gift_item_name: string;
   gift_item_variant: string | null;
-  distributed_by: number | null;
-  distributed_by_username: string | null;
+  distributed_by_uid: string | null;
+  distributed_by_name: string | null;
   status: DistributionStatus;
   distributed_at: string;
 }
 
 export interface ScannedKitItem {
-  gift_item_id: number;
+  gift_item_id: string;
   item_name: string;
   variant: string | null;
   quantity_per_kit: number;
@@ -76,7 +76,7 @@ export interface ScannedKitItem {
 export interface RecipientScanResult {
   recipient: Recipient;
   assigned_kit: {
-    id: number;
+    id: string;
     kit_name: string;
     target_role: string;
   } | null;
@@ -85,19 +85,19 @@ export interface RecipientScanResult {
 }
 
 export interface Prize {
-  id: number;
+  id: string;
   segment_name: string;
   position: string;
   prize_money: number;
   crest_included: boolean;
   winner_team_or_name: string;
-  received_by_recipient: number | null;
+  received_by_recipient_id: string | null;
   received_by_name: string | null;
   payment_method: PaymentMethod;
   transaction_or_receipt_no: string | null;
   is_handed_over: boolean;
-  handed_over_by: number | null;
-  handed_over_by_username: string | null;
+  handed_over_by_uid: string | null;
+  handed_over_by_name: string | null;
   handed_over_at: string | null;
 }
 
@@ -110,7 +110,7 @@ export interface DashboardStats {
     low_stock_items: GiftItem[];
   };
   tshirt_size_stock: {
-    id: number;
+    id: string;
     variant: string;
     total_quantity: number;
     distributed_quantity: number;
@@ -124,17 +124,10 @@ export interface DashboardStats {
     total_prize_money: string;
   };
   volunteer_leaderboard: {
-    distributed_by__id: number;
-    distributed_by__username: string;
+    uid: string;
+    name: string;
     delivered_count: number;
   }[];
   recipients_count: number;
   pending_distributions_count: number;
-}
-
-export interface DeliverableFile {
-  path: string;
-  category: 'backend' | 'flutter';
-  language: 'python' | 'dart' | 'yaml';
-  content: string;
 }

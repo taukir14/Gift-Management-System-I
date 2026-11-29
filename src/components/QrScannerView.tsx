@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import {
   AlertTriangle,
@@ -10,21 +10,47 @@ import {
   Search,
   ShieldAlert,
 } from 'lucide-react';
-import { festApi, ApiError } from '../lib/api';
-import type { Recipient, RecipientScanResult } from '../types/fest';
+import {
+  lookupParticipantByQrHash,
+  resolveRecipientKit,
+  submitHandoverAtomic,
+} from '../lib/firestoreService';
+import type {
+  AuthUser,
+  GiftDistribution,
+  GiftItem,
+  GiftKit,
+  KitItem,
+  Recipient,
+} from '../types/fest';
 import { QrBadge } from './QrBadge';
 
 interface QrScannerViewProps {
   recipients: Recipient[];
-  onHandoverComplete: () => void;
+  kits: GiftKit[];
+  giftItems: GiftItem[];
+  kitItems: KitItem[];
+  distributions: GiftDistribution[];
+  currentUser: AuthUser;
+  onSwitchToDignitaryDesk?: () => void;
 }
 
 export function QrScannerView({
   recipients,
-  onHandoverComplete,
+  kits,
+  giftItems,
+  kitItems,
+  distributions,
+  currentUser,
+  onSwitchToDignitaryDesk,
 }: QrScannerViewProps) {
+  const participantRecipients = recipients.filter(
+    (r) => r.role === 'PARTICIPANT',
+  );
   const [qrInput, setQrInput] = useState('');
-  const [scanResult, setScanResult] = useState<RecipientScanResult | null>(null);
+  const [selectedRecipientId, setSelectedRecipientId] = useState<string | null>(
+    null,
+  );
   const [scanLoading, setScanLoading] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [submitStatus, setSubmitStatus] = useState<{
@@ -33,12 +59,10 @@ export function QrScannerView({
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Per-item action selection: 'deliver' | 'pending' | 'skip'
   const [selections, setSelections] = useState<
-    Record<number, 'deliver' | 'pending' | 'skip'>
+    Record<string, 'deliver' | 'pending' | 'skip'>
   >({});
 
-  // Live Camera QR Scanner state
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -62,6 +86,32 @@ export function QrScannerView({
     return () => stopCamera();
   }, []);
 
+  const selectedRecipient = useMemo(
+    () => recipients.find((r) => r.id === selectedRecipientId) ?? null,
+    [recipients, selectedRecipientId],
+  );
+
+  const scanResult = useMemo(() => {
+    if (!selectedRecipient) return null;
+    return resolveRecipientKit(
+      selectedRecipient,
+      kits,
+      giftItems,
+      distributions,
+    );
+  }, [selectedRecipient, kits, giftItems, distributions]);
+
+  const initSelectionsForRecipient = (rec: Recipient) => {
+    const resolved = resolveRecipientKit(rec, kits, giftItems, distributions);
+    const initial: Record<string, 'deliver' | 'pending' | 'skip'> = {};
+    for (const item of resolved.items) {
+      if (item.distribution_status === 'DELIVERED') continue;
+      initial[item.gift_item_id] =
+        item.remaining_quantity < item.quantity_per_kit ? 'pending' : 'deliver';
+    }
+    setSelections(initial);
+  };
+
   const performScan = async (hash: string) => {
     const cleaned = hash.trim();
     if (!cleaned) return;
@@ -70,24 +120,13 @@ export function QrScannerView({
     setScanError(null);
     setSubmitStatus(null);
     try {
-      const result = await festApi.scanQr(cleaned);
-      setScanResult(result);
-      const initial: Record<number, 'deliver' | 'pending' | 'skip'> = {};
-      for (const item of result.items) {
-        if (item.distribution_status === 'DELIVERED') {
-          continue;
-        }
-        if (item.remaining_quantity < item.quantity_per_kit) {
-          initial[item.gift_item_id] = 'pending';
-        } else {
-          initial[item.gift_item_id] = 'deliver';
-        }
-      }
-      setSelections(initial);
+      const rec = await lookupParticipantByQrHash(cleaned);
+      setSelectedRecipientId(rec.id);
+      initSelectionsForRecipient(rec);
     } catch (err) {
-      setScanResult(null);
+      setSelectedRecipientId(null);
       setScanError(
-        err instanceof ApiError ? err.message : 'Unable to scan QR code.',
+        err instanceof Error ? err.message : 'Unable to verify QR code.',
       );
     } finally {
       setScanLoading(false);
@@ -148,8 +187,8 @@ export function QrScannerView({
 
   const handleHandoverSubmit = async () => {
     if (!scanResult) return;
-    const delivered_item_ids: number[] = [];
-    const pending_item_ids: number[] = [];
+    const delivered_item_ids: string[] = [];
+    const pending_item_ids: string[] = [];
 
     for (const item of scanResult.items) {
       if (item.distribution_status === 'DELIVERED') continue;
@@ -169,21 +208,22 @@ export function QrScannerView({
     setSubmitting(true);
     setSubmitStatus(null);
     try {
-      const res = await festApi.submitHandover({
-        recipient_id: scanResult.recipient.id,
+      await submitHandoverAtomic({
+        recipient: scanResult.recipient,
         delivered_item_ids,
         pending_item_ids,
+        kitItems,
+        kits,
+        currentUser,
       });
       setSubmitStatus({
         type: 'success',
-        message: `${res.message} (${delivered_item_ids.length} delivered, ${pending_item_ids.length} pending)`,
+        message: `Handover committed to Firestore (${delivered_item_ids.length} delivered, ${pending_item_ids.length} pending).`,
       });
-      await performScan(scanResult.recipient.qr_code_hash);
-      onHandoverComplete();
     } catch (err) {
       setSubmitStatus({
         type: 'error',
-        message: err instanceof ApiError ? err.message : 'Handover failed.',
+        message: err instanceof Error ? err.message : 'Handover failed.',
       });
     } finally {
       setSubmitting(false);
@@ -198,13 +238,14 @@ export function QrScannerView({
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Volunteer QR Verification & Handover Desk
+            Participant QR Verification &amp; Handover Desk
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Scan a recipient QR pass to auto-resolve role kit, match T-shirt size, and record full or partial delivery atomically.
+            Scan a participant QR pass to auto-resolve Welcome Kit items, match T-shirt size, and record full or partial delivery in Firestore.
           </p>
         </div>
         <button
+          type="button"
           onClick={cameraActive ? stopCamera : startCamera}
           className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
             cameraActive
@@ -226,9 +267,7 @@ export function QrScannerView({
         </button>
       </div>
 
-      {/* Main Split: Left = Scanner + Hash Lookup | Right = Verification & Handover Panel */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left Column */}
         <div className="space-y-6 lg:col-span-5">
           <section className="border border-slate-200 bg-white p-5">
             <h2 className="text-sm font-semibold text-slate-900">
@@ -282,18 +321,16 @@ export function QrScannerView({
             )}
           </section>
 
-          {/* Scannable Test Passes */}
           <section className="border border-slate-200 bg-white p-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h2 className="text-sm font-semibold text-slate-900">
-                Registered Recipient Passes
+                Registered Participant Passes
               </h2>
               <span className="text-xs text-slate-500">Click any pass to scan</span>
             </div>
             <div className="mt-3 divide-y divide-slate-100 max-h-[430px] overflow-y-auto">
-              {recipients.map((rec) => {
-                const isSelected =
-                  scanResult?.recipient.id === rec.id;
+              {participantRecipients.map((rec) => {
+                const isSelected = scanResult?.recipient.id === rec.id;
                 return (
                   <button
                     key={rec.id}
@@ -324,15 +361,24 @@ export function QrScannerView({
           </section>
         </div>
 
-        {/* Right Column: Verification & Handover Sheet */}
         <div className="lg:col-span-7">
           {scanError && (
             <div className="border border-red-200 bg-red-50 p-6 text-sm text-red-800">
               <div className="flex items-center gap-2 font-semibold">
                 <ShieldAlert className="h-4 w-4" />
-                QR Verification Failed
+                QR Verification Blocked
               </div>
               <p className="mt-1">{scanError}</p>
+              {onSwitchToDignitaryDesk &&
+                scanError.includes('Teacher & Judge Gift Desk') && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToDignitaryDesk}
+                    className="mt-3 bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800"
+                  >
+                    Open Teacher &amp; Judge Gift Desk
+                  </button>
+                )}
             </div>
           )}
 
@@ -343,14 +389,13 @@ export function QrScannerView({
                 Awaiting QR Pass Scan
               </h3>
               <p className="mt-1 max-w-sm text-sm text-slate-500">
-                Select a pass on the left, enter a hash, or start the live camera scanner to verify kit eligibility and record a handover.
+                Select a participant pass on the left, enter a hash, or start the live camera scanner to verify kit eligibility and record a handover.
               </p>
             </div>
           )}
 
           {scanResult && (
             <div className="border border-slate-200 bg-white">
-              {/* Recipient Header */}
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 p-6">
                 <div className="flex items-start gap-4">
                   <QrBadge
@@ -393,7 +438,6 @@ export function QrScannerView({
                 </div>
               </div>
 
-              {/* Duplicate Warning Banner */}
               {scanResult.all_delivered && (
                 <div className="flex items-start gap-3 border-b border-red-200 bg-red-50 px-6 py-4 text-sm text-red-900">
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
@@ -402,7 +446,7 @@ export function QrScannerView({
                       Duplicate Handover Blocked — Full Kit Already Delivered
                     </p>
                     <p className="mt-0.5 text-xs text-red-800">
-                      Database constraint (`unique_delivered_gift_per_recipient`) prevents issuing any item twice to this recipient.
+                      Firestore transaction &amp; deterministic distribution key prevent issuing any item twice to this participant.
                     </p>
                   </div>
                 </div>
@@ -425,7 +469,6 @@ export function QrScannerView({
                 </div>
               )}
 
-              {/* Kit Items Checklist */}
               <div className="divide-y divide-slate-100">
                 {scanResult.items.map((item) => {
                   const isDelivered = item.distribution_status === 'DELIVERED';
@@ -539,10 +582,9 @@ export function QrScannerView({
                 })}
               </div>
 
-              {/* Footer Action */}
               <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-200 bg-slate-50 px-6 py-4">
                 <p className="text-xs text-slate-600">
-                  Atomic transaction validates stock &amp; uniqueness before committing.
+                  Firestore transaction validates stock &amp; uniqueness atomically.
                 </p>
                 <button
                   type="button"

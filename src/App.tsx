@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   Award,
   Boxes,
-  Code2,
+  Gift,
   History,
   LayoutDashboard,
   LogOut,
@@ -12,18 +13,32 @@ import {
   X,
 } from 'lucide-react';
 import { AdminDashboardView } from './components/AdminDashboardView';
+import { DignitaryGiftView } from './components/DignitaryGiftView';
 import { DistributionLogView } from './components/DistributionLogView';
 import { InventoryKitsView } from './components/InventoryKitsView';
 import { PrizeManagementView } from './components/PrizeManagementView';
 import { QrScannerView } from './components/QrScannerView';
-import { SourceDeliverablesView } from './components/SourceDeliverablesView';
-import { ApiError, clearStoredToken, festApi, getStoredToken } from './lib/api';
+import { auth, testConnection } from './lib/firebase';
+import {
+  computeDashboardStats,
+  seedInitialFestDataIfEmpty,
+  signInWithGoogle,
+  signOutUser,
+  subscribeDistributions,
+  subscribeGiftItems,
+  subscribeGiftKits,
+  subscribeKitItems,
+  subscribePrizes,
+  subscribeRecipients,
+  subscribeStaffUsers,
+  syncUserProfile,
+} from './lib/firestoreService';
 import type {
   AuthUser,
-  DashboardStats,
   GiftDistribution,
   GiftItem,
   GiftKit,
+  KitItem,
   Prize,
   Recipient,
 } from './types/fest';
@@ -31,126 +46,154 @@ import type {
 type NavTab =
   | 'dashboard'
   | 'scanner'
+  | 'dignitary'
   | 'inventory'
   | 'prizes'
-  | 'logs'
-  | 'source';
+  | 'logs';
 
 const TAB_LABELS: Record<NavTab, string> = {
   dashboard: 'Operations Dashboard',
-  scanner: 'Volunteer QR Desk',
+  scanner: 'Participant QR Desk',
+  dignitary: 'Teacher & Judge Kits',
   inventory: 'Inventory & Kits',
   prizes: 'Prize Management',
   logs: 'Distribution Log',
-  source: 'Django & Flutter Source',
 };
 
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [loginUsername, setLoginUsername] = useState('admin_baust');
-  const [loginPassword, setLoginPassword] = useState('fest2026admin');
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [stats, setStats] = useState<DashboardStats | null>(null);
-  const [statsError, setStatsError] = useState<string | null>(null);
   const [items, setItems] = useState<GiftItem[]>([]);
-  const [kits, setKits] = useState<GiftKit[]>([]);
+  const [rawKits, setRawKits] = useState<Omit<GiftKit, 'items'>[]>([]);
+  const [kitItems, setKitItems] = useState<KitItem[]>([]);
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [prizes, setPrizes] = useState<Prize[]>([]);
   const [distributions, setDistributions] = useState<GiftDistribution[]>([]);
-  const [dataLoading, setDataLoading] = useState(false);
+  const [staffUsers, setStaffUsers] = useState<AuthUser[]>([]);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
 
-  const loadWorkspaceData = useCallback(async (currentUser: AuthUser) => {
-    setDataLoading(true);
-    setStatsError(null);
-    try {
-      const [itemsRes, kitsRes, recipientsRes, prizesRes, distRes] =
-        await Promise.all([
-          festApi.getItems(),
-          festApi.getKits(),
-          festApi.getRecipients(),
-          festApi.getPrizes(),
-          festApi.getDistributions(),
-        ]);
-      setItems(itemsRes);
-      setKits(kitsRes);
-      setRecipients(recipientsRes);
-      setPrizes(prizesRes);
-      setDistributions(distRes);
-
-      if (currentUser.role === 'ADMIN') {
-        const statsRes = await festApi.getDashboardStats();
-        setStats(statsRes);
-      } else {
-        setStats(null);
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        clearStoredToken();
-        setUser(null);
-      } else if (err instanceof ApiError) {
-        setStatsError(err.message);
-      }
-    } finally {
-      setDataLoading(false);
-    }
-  }, []);
-
-  const signInWithCredentials = useCallback(
-    async (username: string, password: string) => {
-      setAuthLoading(true);
+  // Firebase Auth Session Listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
       setAuthError(null);
+      if (!fbUser) {
+        setUser(null);
+        setAuthReady(true);
+        return;
+      }
+
       try {
-        const res = await festApi.login(username, password);
-        setUser(res.user);
-        setActiveTab(res.user.role === 'ADMIN' ? 'dashboard' : 'scanner');
-        await loadWorkspaceData(res.user);
+        await testConnection();
+        const profile = await syncUserProfile(fbUser);
+        setUser(profile);
+        setActiveTab(profile.role === 'ADMIN' ? 'dashboard' : 'scanner');
+
+        if (profile.role === 'ADMIN') {
+          setSeeding(true);
+          try {
+            await seedInitialFestDataIfEmpty(profile);
+          } finally {
+            setSeeding(false);
+          }
+        }
       } catch (err) {
         setAuthError(
-          err instanceof ApiError ? err.message : 'Authentication failed.',
+          err instanceof Error
+            ? err.message
+            : 'Unable to initialize Firebase session.',
         );
       } finally {
-        setAuthLoading(false);
+        setAuthReady(true);
       }
-    },
-    [loadWorkspaceData],
+    });
+
+    return () => unsub();
+  }, []);
+
+  // Real-time Firestore Subscriptions (only active when signed in)
+  useEffect(() => {
+    if (!user) {
+      setItems([]);
+      setRawKits([]);
+      setKitItems([]);
+      setRecipients([]);
+      setPrizes([]);
+      setDistributions([]);
+      setStaffUsers([]);
+      return;
+    }
+
+    setSyncError(null);
+    const onErr = (err: Error) => {
+      setSyncError(err.message);
+    };
+
+    const unsubs = [
+      subscribeGiftItems(setItems, onErr),
+      subscribeGiftKits(setRawKits, onErr),
+      subscribeKitItems(setKitItems, onErr),
+      subscribeRecipients(setRecipients, onErr),
+      subscribeDistributions(setDistributions, onErr),
+      subscribePrizes(setPrizes, onErr),
+    ];
+
+    if (user.role === 'ADMIN') {
+      unsubs.push(subscribeStaffUsers(setStaffUsers, onErr));
+    }
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [user]);
+
+  const kits: GiftKit[] = useMemo(() => {
+    const itemMap = new Map(items.map((i) => [i.id, i]));
+    return rawKits.map((k) => ({
+      ...k,
+      items: kitItems
+        .filter((ki) => ki.kit_id === k.id)
+        .map((ki) => ({
+          ...ki,
+          gift_item_detail: itemMap.get(ki.gift_item_id),
+        })),
+    }));
+  }, [rawKits, kitItems, items]);
+
+  const stats = useMemo(
+    () => computeDashboardStats(items, distributions, prizes, recipients),
+    [items, distributions, prizes, recipients],
   );
 
-  useEffect(() => {
-    const init = async () => {
-      const existing = getStoredToken();
-      if (existing) {
-        try {
-          const meRes = await festApi.me();
-          setUser(meRes.user);
-          setActiveTab(meRes.user.role === 'ADMIN' ? 'dashboard' : 'scanner');
-          await loadWorkspaceData(meRes.user);
-          setAuthLoading(false);
-          return;
-        } catch {
-          clearStoredToken();
-        }
-      }
-      // Establish initial Admin JWT session automatically for immediate workspace access
-      await signInWithCredentials('admin_baust', 'fest2026admin');
-    };
-    init();
-  }, [loadWorkspaceData, signInWithCredentials]);
-
-  const handleLogout = () => {
-    clearStoredToken();
-    setUser(null);
-    setStats(null);
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Google sign-in failed.',
+      );
+    } finally {
+      setSigningIn(false);
+    }
   };
 
-  if (authLoading && !user) {
+  const handleLogout = async () => {
+    await signOutUser();
+    setUser(null);
+  };
+
+  if (!authReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
-        Initializing BAUST CSE National Fest console...
+        Connecting to BAUST CSE Fest Firebase workspace...
       </div>
     );
   }
@@ -159,88 +202,48 @@ export default function App() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
         <div className="w-full max-w-md border border-slate-200 bg-white p-8">
-          <p className="text-xs font-medium text-teal-700">
-            BAUST CSE National Fest
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold text-slate-900">
-            Gift &amp; Prize Management
-          </h1>
-          <p className="mt-1.5 text-sm text-slate-600">
-            Sign in with an Admin or Volunteer JWT account to access operations.
-          </p>
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              signInWithCredentials(loginUsername, loginPassword);
-            }}
-            className="mt-6 space-y-4"
-          >
+          <div className="flex items-center gap-3.5 border-b border-slate-100 pb-5">
+            <img
+              src="/assets/aistudio/image_4b7d5cbf.png"
+              alt="BAUST Logo"
+              className="h-12 w-12 shrink-0 rounded-full border border-slate-200 bg-white p-0.5 object-contain"
+            />
             <div>
-              <label className="block text-xs font-medium text-slate-700">
-                Username
-              </label>
-              <input
-                type="text"
-                required
-                value={loginUsername}
-                onChange={(e) => setLoginUsername(e.target.value)}
-                className="mt-1 w-full border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                className="mt-1 w-full border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
-              />
-            </div>
-
-            {authError && (
-              <div className="border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-                {authError}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={authLoading}
-              className="w-full bg-teal-700 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
-            >
-              {authLoading ? 'Signing in...' : 'Sign In with JWT'}
-            </button>
-          </form>
-
-          <div className="mt-6 border-t border-slate-200 pt-5">
-            <p className="text-xs font-medium text-slate-500">
-              Quick Role Session (Real JWT Auth)
-            </p>
-            <div className="mt-2.5 grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() =>
-                  signInWithCredentials('admin_baust', 'fest2026admin')
-                }
-                className="border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100"
-              >
-                Admin Session
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  signInWithCredentials('volunteer_tariq', 'volunteer2026')
-                }
-                className="border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100"
-              >
-                Volunteer Session
-              </button>
+              <p className="text-xs font-medium text-teal-700">
+                BAUST CSE National Fest
+              </p>
+              <h1 className="mt-0.5 text-xl font-semibold text-slate-900">
+                Gift &amp; Prize Management
+              </h1>
             </div>
           </div>
+
+          <p className="mt-5 text-sm leading-relaxed text-slate-600">
+            Sign in with your Google account to access real-time Firestore gift inventory, QR pass verification, and prize disbursement logs.
+          </p>
+
+          <div className="mt-4 border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 space-y-1">
+            <p className="font-medium text-slate-800">Role Access Policy</p>
+            <p>
+              Organizing Admin accounts access full stock, kit, prize, and staff role controls. Verified volunteer accounts access Participant QR and Teacher &amp; Judge gift desks.
+            </p>
+          </div>
+
+          {authError && (
+            <div className="mt-4 border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+              {authError}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={signingIn}
+            onClick={handleGoogleSignIn}
+            className="mt-6 flex w-full items-center justify-center gap-2.5 bg-teal-700 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+          >
+            <ShieldCheck className="h-4 w-4" />
+            {signingIn ? 'Signing in with Google...' : 'Sign in with Google'}
+          </button>
         </div>
       </div>
     );
@@ -260,8 +263,13 @@ export default function App() {
     },
     {
       id: 'scanner',
-      label: 'Volunteer QR Desk',
+      label: 'Participant QR Desk',
       icon: QrCode,
+    },
+    {
+      id: 'dignitary',
+      label: 'Teacher & Judge Kits',
+      icon: Gift,
     },
     {
       id: 'inventory',
@@ -280,11 +288,6 @@ export default function App() {
       label: 'Distribution Log',
       icon: History,
     },
-    {
-      id: 'source',
-      label: 'Django & Flutter Source',
-      icon: Code2,
-    },
   ];
 
   const visibleNav = navItems.filter(
@@ -294,13 +297,20 @@ export default function App() {
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-slate-900 text-slate-200">
       <div>
-        <div className="border-b border-slate-800 px-5 py-5">
-          <p className="text-xs font-medium text-teal-400">
-            BAUST CSE National Fest
-          </p>
-          <p className="mt-1 font-display text-base font-semibold tracking-tight text-white">
-            Gift &amp; Prize Module
-          </p>
+        <div className="flex items-center gap-3 border-b border-slate-800 px-5 py-4">
+          <img
+            src="/assets/aistudio/image_4b7d5cbf.png"
+            alt="BAUST Logo"
+            className="h-10 w-10 shrink-0 rounded-full bg-white p-0.5 object-contain"
+          />
+          <div className="min-w-0">
+            <p className="truncate text-xs font-medium text-teal-400">
+              BAUST CSE National Fest
+            </p>
+            <p className="mt-0.5 truncate font-display text-base font-semibold tracking-tight text-white">
+              Gift &amp; Prize Module
+            </p>
+          </div>
         </div>
 
         <nav className="space-y-1 px-3 py-4">
@@ -329,45 +339,17 @@ export default function App() {
         </nav>
       </div>
 
-      {/* RBAC Role Switcher & Session Footer */}
       <div className="border-t border-slate-800 p-4 space-y-3">
         <div>
-          <p className="text-[11px] font-medium text-slate-400">
-            Authenticated Role ({user.role})
+          <p className="text-[11px] font-medium text-teal-400">
+            {user.role} SESSION
           </p>
           <p className="mt-0.5 truncate text-sm font-semibold text-white">
             {user.full_name}
           </p>
-          <p className="font-mono text-[11px] text-slate-400">@{user.username}</p>
-        </div>
-
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() =>
-              signInWithCredentials('admin_baust', 'fest2026admin')
-            }
-            className={`px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-              user.role === 'ADMIN'
-                ? 'bg-slate-700 text-white'
-                : 'border border-slate-700 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            Admin JWT
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              signInWithCredentials('volunteer_tariq', 'volunteer2026')
-            }
-            className={`px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-              user.role === 'VOLUNTEER'
-                ? 'bg-slate-700 text-white'
-                : 'border border-slate-700 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            Volunteer JWT
-          </button>
+          <p className="truncate font-mono text-[11px] text-slate-400">
+            {user.email}
+          </p>
         </div>
 
         <button
@@ -384,12 +366,10 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* Desktop Sidebar */}
       <aside className="hidden w-64 shrink-0 border-r border-slate-200 lg:block">
         <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
-      {/* Mobile Sidebar Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 flex lg:hidden">
           <div className="w-64 shrink-0">{sidebarContent}</div>
@@ -400,9 +380,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Bar Contract: Breadcrumb on Left, 1 Primary Action on Right */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-8 border-b border-slate-200 bg-white px-6">
           <div className="flex min-w-0 items-center gap-3">
             <button
@@ -411,7 +389,11 @@ export default function App() {
               className="p-1.5 text-slate-600 hover:text-slate-900 lg:hidden"
               aria-label="Toggle navigation"
             >
-              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              {mobileMenuOpen ? (
+                <X className="h-5 w-5" />
+              ) : (
+                <Menu className="h-5 w-5" />
+              )}
             </button>
             <div className="flex items-center gap-2 truncate text-sm">
               <span className="hidden font-medium text-slate-500 sm:inline whitespace-nowrap">
@@ -426,7 +408,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <span className="hidden items-center gap-1.5 text-xs font-medium text-slate-600 md:inline-flex whitespace-nowrap">
               <ShieldCheck className="h-3.5 w-3.5 text-teal-700" />
               Role: {user.role}
@@ -436,19 +418,35 @@ export default function App() {
               onClick={() => setActiveTab('scanner')}
               className="bg-teal-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-teal-800 whitespace-nowrap shrink-0"
             >
-              Scan QR Pass
+              Scan Participant QR
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('dignitary')}
+              className="border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Teacher &amp; Judge Kits
             </button>
           </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-6 lg:p-8">
+          {seeding && (
+            <div className="mb-6 border border-teal-200 bg-teal-50 px-4 py-3 text-xs text-teal-900">
+              Seeding initial BAUST CSE Fest inventory, kits, recipients, and prizes in Firestore...
+            </div>
+          )}
+
+          {syncError && (
+            <div className="mb-6 border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-900">
+              Firestore sync notice: {syncError}
+            </div>
+          )}
+
           {activeTab === 'dashboard' && user.role === 'ADMIN' && (
             <AdminDashboardView
               stats={stats}
               items={items}
-              loading={dataLoading}
-              error={statsError}
-              onRefresh={() => loadWorkspaceData(user)}
               onNavigate={(tab) => setActiveTab(tab)}
             />
           )}
@@ -456,7 +454,23 @@ export default function App() {
           {activeTab === 'scanner' && (
             <QrScannerView
               recipients={recipients}
-              onHandoverComplete={() => loadWorkspaceData(user)}
+              kits={kits}
+              giftItems={items}
+              kitItems={kitItems}
+              distributions={distributions}
+              currentUser={user}
+              onSwitchToDignitaryDesk={() => setActiveTab('dignitary')}
+            />
+          )}
+
+          {activeTab === 'dignitary' && (
+            <DignitaryGiftView
+              recipients={recipients}
+              kits={kits}
+              giftItems={items}
+              kitItems={kitItems}
+              distributions={distributions}
+              currentUser={user}
             />
           )}
 
@@ -464,8 +478,11 @@ export default function App() {
             <InventoryKitsView
               items={items}
               kits={kits}
+              kitItems={kitItems}
               recipients={recipients}
-              onRefresh={() => loadWorkspaceData(user)}
+              distributions={distributions}
+              staffUsers={staffUsers}
+              currentUser={user}
             />
           )}
 
@@ -473,18 +490,19 @@ export default function App() {
             <PrizeManagementView
               prizes={prizes}
               recipients={recipients}
-              onRefresh={() => loadWorkspaceData(user)}
+              currentUser={user}
             />
           )}
 
           {activeTab === 'logs' && (
             <DistributionLogView
               distributions={distributions}
-              onRefresh={() => loadWorkspaceData(user)}
+              recipients={recipients}
+              kits={kits}
+              kitItems={kitItems}
+              currentUser={user}
             />
           )}
-
-          {activeTab === 'source' && <SourceDeliverablesView />}
         </main>
       </div>
     </div>

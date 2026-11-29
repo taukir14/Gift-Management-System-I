@@ -1,18 +1,18 @@
 import { useState } from 'react';
 import { Award, CheckCircle2, Clock, X } from 'lucide-react';
-import { ApiError, festApi } from '../lib/api';
-import type { PaymentMethod, Prize, Recipient } from '../types/fest';
+import { handoverPrizeAtomic } from '../lib/firestoreService';
+import type { AuthUser, PaymentMethod, Prize, Recipient } from '../types/fest';
 
 interface PrizeManagementViewProps {
   prizes: Prize[];
   recipients: Recipient[];
-  onRefresh: () => void;
+  currentUser: AuthUser;
 }
 
 export function PrizeManagementView({
   prizes,
   recipients,
-  onRefresh,
+  currentUser,
 }: PrizeManagementViewProps) {
   const [segmentFilter, setSegmentFilter] = useState<string>('ALL');
   const [modalPrize, setModalPrize] = useState<Prize | null>(null);
@@ -47,16 +47,21 @@ export function PrizeManagementView({
     setSubmitting(true);
     setErrorMsg(null);
     try {
-      await festApi.handoverPrize(modalPrize.id, {
-        received_by_recipient_id: receiverId ? Number(receiverId) : null,
+      const rep = recipients.find((r) => r.id === receiverId) ?? null;
+      await handoverPrizeAtomic({
+        prizeId: modalPrize.id,
+        received_by_recipient_id: rep ? rep.id : null,
+        received_by_name: rep ? rep.full_name : null,
         payment_method: paymentMethod,
         transaction_or_receipt_no: receiptNo.trim() || null,
+        currentUser,
       });
       setModalPrize(null);
-      onRefresh();
     } catch (err) {
       setErrorMsg(
-        err instanceof ApiError ? err.message : 'Failed to record prize handover.',
+        err instanceof Error
+          ? err.message
+          : 'Failed to record prize handover.',
       );
     } finally {
       setSubmitting(false);
@@ -151,7 +156,7 @@ export function PrizeManagementView({
                 <td className="px-5 py-3 text-right">
                   {prize.is_handed_over ? (
                     <span className="font-mono text-xs text-slate-400">
-                      Recorded by {prize.handed_over_by_username ?? 'admin'}
+                      Recorded by {prize.handed_over_by_name ?? 'Admin'}
                     </span>
                   ) : (
                     <button
@@ -170,7 +175,6 @@ export function PrizeManagementView({
         </table>
       </div>
 
-      {/* Handover Modal */}
       {modalPrize && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
           <div className="w-full max-w-md border border-slate-200 bg-white p-6 shadow-xl">
