@@ -1,6 +1,11 @@
 import {
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
@@ -72,9 +77,77 @@ function hydrateGiftItem(id: string, data: Record<string, unknown>): GiftItem {
 // Firebase Auth & User Profile Sync
 // ---------------------------------------------------------------------------
 
+let pendingRegistrationName: string | null = null;
+
+export function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+      return 'Invalid email or password. Please try again or use Forgot Password.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Please sign in instead.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes before trying again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication -> Sign-in method).';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in window was closed before completing login.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed.';
+  }
+}
+
 export async function signInWithGoogle(): Promise<FirebaseUser> {
   const result = await signInWithPopup(auth, googleAuthProvider);
   return result.user;
+}
+
+export async function signInWithEmail(
+  email: string,
+  password: string,
+): Promise<FirebaseUser> {
+  const result = await signInWithEmailAndPassword(auth, email.trim(), password);
+  return result.user;
+}
+
+export async function registerWithEmail(
+  fullName: string,
+  email: string,
+  password: string,
+): Promise<FirebaseUser> {
+  const trimmedName = fullName.trim().slice(0, 150);
+  pendingRegistrationName = trimmedName || null;
+  try {
+    const result = await createUserWithEmailAndPassword(
+      auth,
+      email.trim(),
+      password,
+    );
+    if (trimmedName) {
+      await updateProfile(result.user, { displayName: trimmedName });
+    }
+    try {
+      await sendEmailVerification(result.user);
+    } catch {
+      // Verification email is best-effort and should not block registration
+    }
+    return result.user;
+  } finally {
+    pendingRegistrationName = null;
+  }
+}
+
+export async function sendResetPasswordEmail(email: string): Promise<void> {
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function signOutUser(): Promise<void> {
@@ -88,6 +161,7 @@ export async function syncUserProfile(
   const email = (fbUser.email ?? '').trim().toLowerCase();
   const displayName = (
     fbUser.displayName?.trim() ||
+    pendingRegistrationName ||
     email.split('@')[0] ||
     'Fest Staff'
   ).slice(0, 150);
@@ -99,9 +173,13 @@ export async function syncUserProfile(
     handleFirestoreError(err, OperationType.GET, `users/${fbUser.uid}`);
   }
 
+  const isVerifiedBootstrapAdmin =
+    email === BOOTSTRAP_ADMIN_EMAIL && fbUser.emailVerified;
+
   if (!snap.exists()) {
-    const defaultRole: UserRole =
-      email === BOOTSTRAP_ADMIN_EMAIL ? 'ADMIN' : 'VOLUNTEER';
+    const defaultRole: UserRole = isVerifiedBootstrapAdmin
+      ? 'ADMIN'
+      : 'VOLUNTEER';
     try {
       await setDoc(userRef, {
         uid: fbUser.uid,
@@ -122,12 +200,11 @@ export async function syncUserProfile(
   }
 
   const data = snap.data();
-  const role: UserRole =
-    email === BOOTSTRAP_ADMIN_EMAIL
+  const role: UserRole = isVerifiedBootstrapAdmin
+    ? 'ADMIN'
+    : data.role === 'ADMIN'
       ? 'ADMIN'
-      : data.role === 'ADMIN'
-        ? 'ADMIN'
-        : 'VOLUNTEER';
+      : 'VOLUNTEER';
 
   return {
     uid: fbUser.uid,

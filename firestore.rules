@@ -20,7 +20,7 @@ service cloud.firestore {
     }
 
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null && request.auth.token.email != null;
     }
 
     function isOwner(userId) {
@@ -28,7 +28,9 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isSignedIn() && request.auth.token.email == '0802510405101047@baust.edu.bd';
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == '0802510405101047@baust.edu.bd';
     }
 
     function isAdmin() {

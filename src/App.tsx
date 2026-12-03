@@ -16,13 +16,13 @@ import { AdminDashboardView } from './components/AdminDashboardView';
 import { DignitaryGiftView } from './components/DignitaryGiftView';
 import { DistributionLogView } from './components/DistributionLogView';
 import { InventoryKitsView } from './components/InventoryKitsView';
+import { LoginPage } from './components/LoginPage';
 import { PrizeManagementView } from './components/PrizeManagementView';
 import { QrScannerView } from './components/QrScannerView';
 import { auth, testConnection } from './lib/firebase';
 import {
   computeDashboardStats,
   seedInitialFestDataIfEmpty,
-  signInWithGoogle,
   signOutUser,
   subscribeDistributions,
   subscribeGiftItems,
@@ -63,7 +63,6 @@ const TAB_LABELS: Record<NavTab, string> = {
 export default function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
@@ -171,20 +170,6 @@ export default function App() {
     [items, distributions, prizes, recipients],
   );
 
-  const handleGoogleSignIn = async () => {
-    setSigningIn(true);
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Google sign-in failed.',
-      );
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
   const handleLogout = async () => {
     await signOutUser();
     setUser(null);
@@ -199,54 +184,7 @@ export default function App() {
   }
 
   if (!user) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
-        <div className="w-full max-w-md border border-slate-200 bg-white p-8">
-          <div className="flex items-center gap-3.5 border-b border-slate-100 pb-5">
-            <img
-              src="/assets/aistudio/image_4b7d5cbf.png"
-              alt="BAUST Logo"
-              className="h-12 w-12 shrink-0 rounded-full border border-slate-200 bg-white p-0.5 object-contain"
-            />
-            <div>
-              <p className="text-xs font-medium text-teal-700">
-                BAUST CSE National Fest
-              </p>
-              <h1 className="mt-0.5 text-xl font-semibold text-slate-900">
-                Gift &amp; Prize Management
-              </h1>
-            </div>
-          </div>
-
-          <p className="mt-5 text-sm leading-relaxed text-slate-600">
-            Sign in with your Google account to access real-time Firestore gift inventory, QR pass verification, and prize disbursement logs.
-          </p>
-
-          <div className="mt-4 border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600 space-y-1">
-            <p className="font-medium text-slate-800">Role Access Policy</p>
-            <p>
-              Organizing Admin accounts access full stock, kit, prize, and staff role controls. Verified volunteer accounts access Participant QR and Teacher &amp; Judge gift desks.
-            </p>
-          </div>
-
-          {authError && (
-            <div className="mt-4 border border-red-200 bg-red-50 p-3 text-xs text-red-800">
-              {authError}
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={signingIn}
-            onClick={handleGoogleSignIn}
-            className="mt-6 flex w-full items-center justify-center gap-2.5 bg-teal-700 py-2.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
-          >
-            <ShieldCheck className="h-4 w-4" />
-            {signingIn ? 'Signing in with Google...' : 'Sign in with Google'}
-          </button>
-        </div>
-      </div>
-    );
+    return <LoginPage externalError={authError} />;
   }
 
   const navItems: Array<{
