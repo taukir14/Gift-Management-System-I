@@ -495,13 +495,7 @@ export default function App() {
           )}
 
           {activeTab === 'logs' && (
-            <DistributionLogView
-              distributions={distributions}
-              recipients={recipients}
-              kits={kits}
-              kitItems={kitItems}
-              currentUser={user}
-            />
+            <DistributionLogView distributions={distributions} />
           )}
         </main>
       </div>

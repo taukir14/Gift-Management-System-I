@@ -1,32 +1,16 @@
 import { useState } from 'react';
 import { CheckCircle2, Clock, Search } from 'lucide-react';
-import { submitHandoverAtomic } from '../lib/firestoreService';
-import type {
-  AuthUser,
-  GiftDistribution,
-  GiftKit,
-  KitItem,
-  Recipient,
-} from '../types/fest';
+import type { GiftDistribution } from '../types/fest';
 
 interface DistributionLogViewProps {
   distributions: GiftDistribution[];
-  recipients: Recipient[];
-  kits: GiftKit[];
-  kitItems: KitItem[];
-  currentUser: AuthUser;
 }
 
 export function DistributionLogView({
   distributions,
-  recipients,
-  kits,
-  kitItems,
-  currentUser,
 }: DistributionLogViewProps) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'DELIVERED' | 'PENDING'>('ALL');
   const [search, setSearch] = useState('');
-  const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const filtered = distributions.filter((d) => {
     if (statusFilter !== 'ALL' && d.status !== statusFilter) return false;
@@ -41,41 +25,6 @@ export function DistributionLogView({
     return true;
   });
 
-  const completePending = async (d: GiftDistribution) => {
-    setActionMsg(null);
-    const recipient = recipients.find((r) => r.id === d.recipient_id);
-    if (!recipient) {
-      setActionMsg({
-        type: 'err',
-        text: `Recipient record for ${d.recipient_name} could not be resolved.`,
-      });
-      return;
-    }
-
-    try {
-      await submitHandoverAtomic({
-        recipient,
-        delivered_item_ids: [d.gift_item_id],
-        pending_item_ids: [],
-        kitItems,
-        kits,
-        currentUser,
-      });
-      setActionMsg({
-        type: 'ok',
-        text: `Completed pending delivery of ${d.gift_item_name} for ${d.recipient_name}.`,
-      });
-    } catch (err) {
-      setActionMsg({
-        type: 'err',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Unable to complete pending item.',
-      });
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
@@ -84,7 +33,7 @@ export function DistributionLogView({
             Distribution Audit Log
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Real-time Firestore handover records enforcing unique delivered constraints and pending item resolution.
+            Immutable Firestore handover records enforcing unique delivered constraints. Log entries cannot be modified.
           </p>
         </div>
 
@@ -118,18 +67,6 @@ export function DistributionLogView({
         </div>
       </div>
 
-      {actionMsg && (
-        <div
-          className={`border px-4 py-3 text-sm ${
-            actionMsg.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-red-200 bg-red-50 text-red-900'
-          }`}
-        >
-          {actionMsg.text}
-        </div>
-      )}
-
       <div className="overflow-x-auto border border-slate-200 bg-white">
         <table className="w-full text-left text-sm">
           <thead>
@@ -139,7 +76,7 @@ export function DistributionLogView({
               <th className="px-5 py-3">Gift Item</th>
               <th className="px-5 py-3">Staff Member</th>
               <th className="px-5 py-3">Status</th>
-              <th className="px-5 py-3 text-right">Resolution</th>
+              <th className="px-5 py-3 text-right">Audit Lock</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -179,17 +116,7 @@ export function DistributionLogView({
                     )}
                   </td>
                   <td className="px-5 py-2.5 text-right">
-                    {d.status === 'PENDING' ? (
-                      <button
-                        type="button"
-                        onClick={() => completePending(d)}
-                        className="bg-teal-700 px-3 py-1 text-xs font-medium text-white hover:bg-teal-800 whitespace-nowrap"
-                      >
-                        Deliver Now
-                      </button>
-                    ) : (
-                      <span className="text-xs text-slate-400">Locked</span>
-                    )}
+                    <span className="text-xs text-slate-400">Locked</span>
                   </td>
                 </tr>
               ))
