@@ -92,7 +92,7 @@ export default function App() {
         await testConnection();
         const profile = await syncUserProfile(fbUser);
         setUser(profile);
-        setActiveTab(profile.role === 'ADMIN' ? 'dashboard' : 'scanner');
+        setActiveTab('dashboard');
 
         if (profile.role === 'ADMIN') {
           setSeeding(true);
@@ -197,7 +197,6 @@ export default function App() {
       id: 'dashboard',
       label: 'Operations Dashboard',
       icon: LayoutDashboard,
-      adminOnly: true,
     },
     {
       id: 'scanner',
@@ -381,10 +380,14 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'dashboard' && user.role === 'ADMIN' && (
+          {activeTab === 'dashboard' && (
             <AdminDashboardView
               stats={stats}
               items={items}
+              distributions={distributions}
+              recipients={recipients}
+              currentUser={user}
+              userRole={user.role}
               onNavigate={(tab) => setActiveTab(tab)}
             />
           )}
