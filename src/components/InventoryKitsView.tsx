@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, Shield, Trash2, UserPlus } from 'lucide-react';
+import { Plus, Trash2, UserPlus } from 'lucide-react';
 import {
   addKitItem,
   createGiftItem,
@@ -7,16 +7,13 @@ import {
   deleteGiftItem,
   removeKitItem,
   updateGiftItemStock,
-  updateStaffRole,
 } from '../lib/firestoreService';
 import type {
-  AuthUser,
   GiftDistribution,
   GiftItem,
   GiftKit,
   KitItem,
   Recipient,
-  UserRole,
 } from '../types/fest';
 
 interface InventoryKitsViewProps {
@@ -25,8 +22,6 @@ interface InventoryKitsViewProps {
   kitItems: KitItem[];
   recipients: Recipient[];
   distributions: GiftDistribution[];
-  staffUsers: AuthUser[];
-  currentUser: AuthUser;
 }
 
 export function InventoryKitsView({
@@ -35,11 +30,9 @@ export function InventoryKitsView({
   kitItems,
   recipients,
   distributions,
-  staffUsers,
-  currentUser,
 }: InventoryKitsViewProps) {
   const [activeSubTab, setActiveSubTab] = useState<
-    'inventory' | 'kits' | 'recipients' | 'staff'
+    'inventory' | 'kits' | 'recipients'
   >('inventory');
   const [feedback, setFeedback] = useState<{
     type: 'ok' | 'err';
@@ -228,22 +221,6 @@ export function InventoryKitsView({
     }
   };
 
-  const handleRoleChange = async (targetUser: AuthUser, nextRole: UserRole) => {
-    setFeedback(null);
-    try {
-      await updateStaffRole(targetUser.uid, nextRole);
-      setFeedback({
-        type: 'ok',
-        msg: `Updated ${targetUser.full_name} to ${nextRole}.`,
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        msg: err instanceof Error ? err.message : 'Failed to update role.',
-      });
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
@@ -252,7 +229,7 @@ export function InventoryKitsView({
             Inventory, Kits &amp; Recipients
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Manage Firestore stock levels, role-assigned GiftKits, QR-enabled recipients, and staff access roles.
+            Manage Firestore stock levels, role-assigned GiftKits, and QR-enabled recipients.
           </p>
         </div>
 
@@ -262,7 +239,6 @@ export function InventoryKitsView({
               ['inventory', 'Gift Inventory'],
               ['kits', 'Gift Kits'],
               ['recipients', 'Recipients'],
-              ['staff', 'Staff Roles'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -721,73 +697,6 @@ export function InventoryKitsView({
         </div>
       )}
 
-      {activeSubTab === 'staff' && (
-        <div className="space-y-4">
-          <div className="border border-slate-200 bg-white p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-              <Shield className="h-4 w-4 text-teal-700" />
-              Firebase Staff Accounts &amp; Role Assignment
-            </div>
-            <p className="mt-1 text-xs text-slate-600">
-              New Google sign-ins default to Volunteer access. Admins can promote or demote staff accounts in real time.
-            </p>
-          </div>
-
-          <div className="overflow-x-auto border border-slate-200 bg-white">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="px-5 py-3">Staff Name</th>
-                  <th className="px-5 py-3">Email</th>
-                  <th className="px-5 py-3">Role</th>
-                  <th className="px-5 py-3 text-right">Access Control</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {staffUsers.map((u) => {
-                  const isSelf = u.uid === currentUser.uid;
-                  return (
-                    <tr key={u.uid} className="h-12 hover:bg-slate-50/70">
-                      <td className="px-5 py-2.5 font-medium text-slate-900">
-                        {u.full_name}
-                        {isSelf ? ' (You)' : ''}
-                      </td>
-                      <td className="px-5 py-2.5 font-mono text-xs text-slate-600">
-                        {u.email}
-                      </td>
-                      <td className="px-5 py-2.5 font-mono text-xs font-semibold text-slate-800">
-                        {u.role}
-                      </td>
-                      <td className="px-5 py-2.5 text-right">
-                        {isSelf ? (
-                          <span className="text-xs text-slate-400">
-                            Active Session
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleRoleChange(
-                                u,
-                                u.role === 'ADMIN' ? 'VOLUNTEER' : 'ADMIN',
-                              )
-                            }
-                            className="border border-slate-300 bg-white px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                          >
-                            {u.role === 'ADMIN'
-                              ? 'Set as Volunteer'
-                              : 'Promote to Admin'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

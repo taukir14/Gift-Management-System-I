@@ -48,7 +48,7 @@ import type {
   UserRole,
 } from '../types/fest';
 
-const BOOTSTRAP_ADMIN_EMAIL = '0802510405101047@baust.edu.bd';
+export const BOOTSTRAP_ADMIN_EMAIL = '0802510405101047@baust.edu.bd';
 
 function toIsoString(val: unknown): string {
   if (val instanceof Timestamp) {
@@ -253,6 +253,31 @@ export async function updateStaffRole(
     await updateDoc(doc(db, 'users', targetUid), { role });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateStaffProfile(
+  targetUid: string,
+  fullName: string,
+): Promise<void> {
+  const trimmed = fullName.trim().slice(0, 150);
+  if (!trimmed) {
+    throw new Error('Staff member name cannot be empty.');
+  }
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', targetUid), { full_name: trimmed });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeStaffUser(targetUid: string): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', targetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

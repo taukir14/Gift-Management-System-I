@@ -10,6 +10,7 @@ import {
   Menu,
   QrCode,
   ShieldCheck,
+  UserCog,
   X,
 } from 'lucide-react';
 import { AdminDashboardView } from './components/AdminDashboardView';
@@ -19,6 +20,7 @@ import { InventoryKitsView } from './components/InventoryKitsView';
 import { LoginPage } from './components/LoginPage';
 import { PrizeManagementView } from './components/PrizeManagementView';
 import { QrScannerView } from './components/QrScannerView';
+import { StaffRolesView } from './components/StaffRolesView';
 import { auth, testConnection } from './lib/firebase';
 import {
   computeDashboardStats,
@@ -49,6 +51,7 @@ type NavTab =
   | 'dignitary'
   | 'inventory'
   | 'prizes'
+  | 'staff'
   | 'logs';
 
 const TAB_LABELS: Record<NavTab, string> = {
@@ -57,6 +60,7 @@ const TAB_LABELS: Record<NavTab, string> = {
   dignitary: 'Teacher & Judge Kits',
   inventory: 'Inventory & Kits',
   prizes: 'Prize Management',
+  staff: 'Staff Roles',
   logs: 'Distribution Log',
 };
 
@@ -218,6 +222,12 @@ export default function App() {
       id: 'prizes',
       label: 'Prize Management',
       icon: Award,
+      adminOnly: true,
+    },
+    {
+      id: 'staff',
+      label: 'Staff Roles',
+      icon: UserCog,
       adminOnly: true,
     },
     {
@@ -422,8 +432,6 @@ export default function App() {
               kitItems={kitItems}
               recipients={recipients}
               distributions={distributions}
-              staffUsers={staffUsers}
-              currentUser={user}
             />
           )}
 
@@ -431,6 +439,14 @@ export default function App() {
             <PrizeManagementView
               prizes={prizes}
               recipients={recipients}
+              currentUser={user}
+            />
+          )}
+
+          {activeTab === 'staff' && user.role === 'ADMIN' && (
+            <StaffRolesView
+              staffUsers={staffUsers}
+              distributions={distributions}
               currentUser={user}
             />
           )}
